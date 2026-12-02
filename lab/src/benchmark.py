@@ -272,11 +272,94 @@ def main_bonus() -> None:
     print(run_bonus_decay(config))
 
 
+# ---------------------------------------------------------------------------
+# Bonus B3: live mode — cùng giao thức, so offline với model thật.
+# Chạy: LLM_PROVIDER=openai LLM_MODEL=gpt-4o-mini python lab/src/benchmark.py --live
+# (API key đọc từ `.env`/biến môi trường; log không bao giờ in key.)
+# ---------------------------------------------------------------------------
+
+# Giá tham khảo USD / 1M token (bảng giá công khai gpt-4o-mini); chỉ để ước tính bậc độ lớn.
+LIVE_PRICE_PER_MTOK = {"gpt-4o-mini": (0.15, 0.60)}
+
+
+class _RecordingAgent:
+    """Bọc agent để ghi lại câu trả lời recall (không đổi hành vi)."""
+
+    def __init__(self, agent):
+        self.agent = agent
+        self.answers: list[tuple[str, str]] = []
+
+    def reply(self, user_id, thread_id, message):
+        result = self.agent.reply(user_id, thread_id, message)
+        if "-recall-" in thread_id:
+            self.answers.append((message, result["response"]))
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self.agent, name)
+
+
+def main_live() -> None:
+    import time
+
+    config = load_config(Path(__file__).resolve().parents[2])
+    if not config.live_mode:
+        print(
+            "Live mode chưa bật: cần LLM_PROVIDER (vd. openai), API key tương ứng và không đặt LAB_FORCE_OFFLINE=1.\n"
+            "Ví dụ: LLM_PROVIDER=openai LLM_MODEL=gpt-4o-mini python lab/src/benchmark.py --live"
+        )
+        raise SystemExit(1)
+
+    model_name = config.model.model_name
+    price = LIVE_PRICE_PER_MTOK.get(model_name)
+    data_dir = config.base_dir / "lab/raw-data"
+    print("# Day18 Track3 — Bonus B3: offline so với live")
+    print(f"\nProvider: {config.model.provider} · model: {model_name} · temperature: {config.model.temperature}")
+    print("API key: đọc từ môi trường, không ghi vào log.\n")
+
+    for title, path in (("Standard", data_dir / "conversations.json"), ("Long-Context Stress", data_dir / "advanced_long_context.json")):
+        conversations = load_conversations(path)
+        rows, usage_lines, samples = [], [], []
+        for name, agent_cls in (("Baseline", BaselineAgent), ("Advanced", AdvancedAgent)):
+            for mode in ("offline", "live"):
+                with tempfile.TemporaryDirectory(prefix="day18-live-") as tmp:
+                    cfg = replace(config, state_dir=Path(tmp))
+                    agent = _RecordingAgent(agent_cls(cfg, force_offline=(mode == "offline")))
+                    start = time.perf_counter()
+                    row = run_agent_benchmark(f"{name} ({mode})", agent, conversations, cfg)
+                    elapsed = time.perf_counter() - start
+                rows.append(row)
+                if mode == "live":
+                    usage = agent.api_usage
+                    cost = (
+                        f"≈ ${(usage['input_tokens'] * price[0] + usage['output_tokens'] * price[1]) / 1e6:.4f}"
+                        if price
+                        else "không có bảng giá"
+                    )
+                    usage_lines.append(
+                        f"| {name} | {usage['calls']} | {usage['input_tokens']} | {usage['output_tokens']} | "
+                        f"{cost} | {elapsed:.1f}s |"
+                    )
+                    for question, answer in agent.answers:
+                        samples.append(f"- **{name}** — {question}\n  → {' '.join(answer.split())[:300]}")
+        print(f"## {title}\n")
+        print(format_rows(rows))
+        print("\nToken provider báo về (chỉ lượt live):\n")
+        print("| Agent | Lời gọi API | Input tokens (API) | Output tokens (API) | Chi phí ước tính | Thời gian |")
+        print("|---|---:|---:|---:|---:|---:|")
+        print("\n".join(usage_lines))
+        print("\nCâu trả lời recall ở chế độ live:\n")
+        print("\n".join(samples) + "\n")
+
+
 def main() -> None:
     import sys
 
     if "--bonus" in sys.argv[1:]:
         main_bonus()
+        return
+    if "--live" in sys.argv[1:]:
+        main_live()
         return
     config = load_config(Path(__file__).resolve().parents[2])
     data_dir = config.base_dir / "lab/raw-data"

@@ -13,7 +13,7 @@ from memory_store import (
     merge_facts,
     requested_fields,
 )
-from model_provider import build_chat_model
+from model_provider import build_chat_model, message_text
 
 
 @dataclass
@@ -37,8 +37,11 @@ class BaselineAgent:
         # thread_id -> các session key (user, thread) để counter theo thread_id gộp đúng.
         self._thread_keys: dict[str, list[str]] = {}
 
-        # Live mode là bonus, không triển khai trong bài này: luôn chạy offline.
+        # Bonus B3: live mode chỉ bật khi không force_offline và config có provider + credentials.
+        self.api_usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     @staticmethod
     def _session_key(user_id: str, thread_id: str) -> str:
@@ -49,7 +52,27 @@ class BaselineAgent:
         keys = self._thread_keys.setdefault(thread_id, [])
         if key not in keys:
             keys.append(key)
+        if self.langchain_agent is not None:
+            return self._reply_live(key, message)
         return self._reply_offline(key, message)
+
+    def _reply_live(self, key: str, message: str) -> dict[str, Any]:
+        """Live: gửi system + toàn bộ lịch sử thread tới model thật; đếm token cùng estimator."""
+
+        session = self.sessions.setdefault(key, SessionState())
+        session.messages.append({"role": "user", "content": message})
+        prompt_tokens = estimate_tokens(SYSTEM_PROMPT) + sum(estimate_tokens(m["content"]) for m in session.messages)
+        chat = [("system", SYSTEM_PROMPT)] + [
+            ("human" if m["role"] == "user" else "ai", m["content"]) for m in session.messages
+        ]
+        ai_message = self.langchain_agent.invoke(chat)
+        response = message_text(ai_message).strip()
+        _record_usage(self.api_usage, ai_message)
+
+        session.messages.append({"role": "assistant", "content": response})
+        session.prompt_tokens_processed += prompt_tokens
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response)
+        return {"response": response, "prompt_tokens": prompt_tokens, "mode": "live"}
 
     def _sessions_for(self, thread_id: str) -> list[SessionState]:
         return [self.sessions[k] for k in self._thread_keys.get(thread_id, []) if k in self.sessions]
@@ -95,6 +118,26 @@ class BaselineAgent:
         return {"response": response, "prompt_tokens": prompt_tokens, "mode": "offline"}
 
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — không triển khai trong bài nộp này."""
+        """Bonus B3: chat model theo provider trong config (import lazy, offline không cần SDK)."""
 
-        raise NotImplementedError("Live mode (bonus B3) chưa được triển khai.")
+        return build_live_model(self.config)
+
+
+LIVE_MAX_OUTPUT_TOKENS = 300
+
+
+def build_live_model(config: LabConfig):
+    """Model LangChain từ `config.model`; giới hạn độ dài output để kiểm soát chi phí."""
+
+    model = build_chat_model(config.model)
+    try:
+        return model.bind(max_tokens=LIVE_MAX_OUTPUT_TOKENS)
+    except Exception:  # provider không hỗ trợ tham số này
+        return model
+
+
+def _record_usage(usage: dict[str, int], ai_message) -> None:
+    usage["calls"] += 1
+    meta = getattr(ai_message, "usage_metadata", None) or {}
+    usage["input_tokens"] += int(meta.get("input_tokens", 0))
+    usage["output_tokens"] += int(meta.get("output_tokens", 0))

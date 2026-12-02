@@ -59,6 +59,44 @@ def test_b1_threshold_before_after_on_agent(tmp_path: Path) -> None:
     assert "mlops engineer" in answer and "data engineer" not in answer
 
 
+# --- B3 (không cần API key: model giả thay cho provider thật) ----------------
+
+
+class FakeChatModel:
+    """Giả lập chat model LangChain: ghi lại prompt và trả usage_metadata."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def invoke(self, chat):
+        self.prompts.append(chat)
+
+        class Reply:
+            content = "Bạn tên là Lan Anh."
+            usage_metadata = {"input_tokens": 50, "output_tokens": 6}
+
+        return Reply()
+
+
+def test_b3_live_path_injects_memory_and_counts_usage(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    assert config.live_mode is False  # core/test luôn offline
+    teacher = AdvancedAgent(config, force_offline=True)
+    teacher.reply("u", "old", "Mình tên là Lan Anh. Mình đang sống ở Huế.")
+
+    agent = AdvancedAgent(config, force_offline=True)
+    fake = FakeChatModel()
+    agent.langchain_agent = fake  # thay provider thật
+    result = agent.reply("u", "new", "Mình tên gì?")
+
+    assert result["mode"] == "live" and result["response"] == "Bạn tên là Lan Anh."
+    system_role, system_text = fake.prompts[0][0]
+    assert system_role == "system" and "Lan Anh" in system_text and "Huế" in system_text
+    assert fake.prompts[0][-1] == ("human", "Mình tên gì?")  # user hiện tại đúng một lần
+    assert agent.api_usage == {"calls": 1, "input_tokens": 50, "output_tokens": 6}
+    assert agent.prompt_token_usage("new") >= 1 and agent.token_usage("new") > 0
+
+
 # --- B2 ---------------------------------------------------------------------
 
 

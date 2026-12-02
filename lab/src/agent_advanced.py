@@ -16,7 +16,8 @@ from memory_store import (
     is_query,
     requested_fields,
 )
-from model_provider import build_chat_model
+from agent_baseline import _record_usage, build_live_model
+from model_provider import message_text
 
 
 @dataclass
@@ -55,8 +56,11 @@ class AdvancedAgent:
         # thread_id -> các key nội bộ (user, thread); hai user không dùng chung thread state.
         self._thread_keys: dict[str, list[str]] = {}
 
-        # Live mode là bonus, không triển khai trong bài này: luôn chạy offline.
+        # Bonus B3: live mode chỉ bật khi không force_offline và config có provider + credentials.
+        self.api_usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     @staticmethod
     def _memory_key(user_id: str, thread_id: str) -> str:
@@ -91,10 +95,12 @@ class AdvancedAgent:
         changed = self.profile_store.upsert_facts(user_id, updates)
         # 3. Append user message vào compact memory.
         self.compact_memory.append(key, "user", message)
-        # 4. Đo prompt: system + User.md + summary + recent (gồm user hiện tại).
-        prompt_tokens = self._estimate_prompt_context_tokens(user_id, thread_id)
-        # 5. Sinh response từ memory đã lưu.
-        response = self._offline_response(user_id, thread_id, message, changed)
+        # 4-5. Đo prompt (system + User.md + summary + recent, gồm user hiện tại) và sinh response.
+        if self.langchain_agent is not None:
+            prompt_tokens, response = self._live_response(user_id, key)
+        else:
+            prompt_tokens = self._estimate_prompt_context_tokens(user_id, thread_id)
+            response = self._offline_response(user_id, thread_id, message, changed)
         # 6. Append assistant và cộng counter.
         self.compact_memory.append(key, "assistant", response)
         self.thread_prompt_tokens[thread_id] = self.thread_prompt_tokens.get(thread_id, 0) + prompt_tokens
@@ -106,7 +112,7 @@ class AdvancedAgent:
             "prompt_tokens": prompt_tokens,
             "profile_updates": updates,
             "forgotten": forgotten,
-            "mode": "offline",
+            "mode": "live" if self.langchain_agent is not None else "offline",
         }
 
     def _estimate_prompt_context_tokens(self, user_id: str, thread_id: str) -> int:
@@ -128,7 +134,40 @@ class AdvancedAgent:
             return "Đã ghi nhớ: " + ", ".join(PROFILE_FIELDS.get(k, k).lower() for k in changed) + "."
         return "Đã ghi nhận."
 
-    def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — không triển khai trong bài nộp này."""
+    def _live_system_prompt(self, user_id: str, summary: str) -> str:
+        profile = self.profile_store.read_text(user_id).strip()
+        parts = [SYSTEM_PROMPT, LIVE_MEMORY_RULES]
+        parts.append("Hồ sơ bền vững của người dùng (User.md):\n" + (profile or "(chưa có)"))
+        if summary:
+            parts.append("Tóm tắt phần hội thoại cũ của thread này:\n" + summary)
+        return "\n\n".join(parts)
 
-        raise NotImplementedError("Live mode (bonus B3) chưa được triển khai.")
+    def _live_response(self, user_id: str, key: str) -> tuple[int, str]:
+        """Bonus B3: cùng ba lớp memory, chỉ thay phần sinh câu trả lời bằng model thật."""
+
+        ctx = self.compact_memory.context(key)
+        system = self._live_system_prompt(user_id, ctx["summary"])
+        prompt_tokens = estimate_tokens(system) + sum(estimate_tokens(m["content"]) for m in ctx["messages"])
+        chat = [("system", system)] + [
+            ("human" if m["role"] == "user" else "ai", m["content"]) for m in ctx["messages"]
+        ]
+        ai_message = self.langchain_agent.invoke(chat)
+        _record_usage(self.api_usage, ai_message)
+        return prompt_tokens, message_text(ai_message).strip()
+
+    def _maybe_build_langchain_agent(self):
+        """Bonus B3: chat model theo provider trong config.
+
+        Memory không giao cho LLM tự quản lý (tool đọc/ghi User.md) mà giữ pipeline
+        xác định: trích fact → User.md → compact; LLM chỉ đọc hồ sơ + summary + recent
+        trong system prompt. Nhờ vậy offline/live so sánh được trên cùng memory.
+        """
+
+        return build_live_model(self.config)
+
+
+LIVE_MEMORY_RULES = (
+    "Quy tắc memory: chỉ dùng hồ sơ và tóm tắt dưới đây cho thông tin về người dùng; "
+    "hồ sơ luôn là giá trị hiện tại (đã cập nhật correction), không nhắc lại giá trị cũ; "
+    "nếu hồ sơ không có thông tin thì nói chưa biết, không bịa."
+)
