@@ -258,13 +258,33 @@ _REQUEST_MARKERS = ("giúp", "về mình", "cho mình", "giùm")
 _NAME_PATTERNS = (
     re.compile(r"(?:mình|tôi|em)\s+tên\s+là\s+(.+)", re.IGNORECASE),
     re.compile(r"tên\s+(?:của\s+)?(?:mình|tôi|em)\s+là\s+(.+)", re.IGNORECASE),
+    re.compile(r"(?:cứ\s+)?(?:gọi|kêu)\s+(?:mình|tôi|em)\s+là\s+(.+)", re.IGNORECASE),
 )
-_NAME_STOP = re.compile(r"[,.;:!?]|\s(và|hiện|đang|nhưng|còn)\s", re.IGNORECASE)
+_NAME_STOP = re.compile(r"[,.;:!?]|\s(?:và|hiện|đang|nhưng|còn|nhé|nha|nhá)(?=[\s,.;:!?])", re.IGNORECASE)
 
 _PROFESSION = re.compile(
     r"(?<!\w)([A-Za-z][A-Za-z0-9-]*\s+(?:engineer|manager|developer|scientist|designer|analyst|researcher|architect))\b",
     re.IGNORECASE,
 )
+# Nghề nói bằng tiếng Việt (danh sách nghề phổ biến, không gắn với dataset).
+_PROFESSION_VI = re.compile(
+    r"(?<!\w)(kỹ sư(?:\s+(?:phần mềm|dữ liệu|AI|cầu nối|hệ thống|xây dựng|điện))?|lập trình viên|giáo viên|"
+    r"giảng viên|bác sĩ|y tá|dược sĩ|kế toán|luật sư|kiến trúc sư|nhà báo|nhà thiết kế|"
+    r"nghiên cứu viên|nghiên cứu sinh|sinh viên|chuyên viên phân tích dữ liệu)(?!\w)",
+    re.IGNORECASE,
+)
+# Địa danh ngoài `KNOWN_LOCATIONS`: cụm viết hoa ngay sau giới từ chỉ nơi chốn.
+_LOC_FALLBACK = re.compile(r"(?<!\w)(?:ở|tại|đến|tới)\s+((?:[^\W\d_][\w.]*)(?:\s+[^\W\d_][\w.]*){0,3})")
+
+# Chủ đề kỹ thuật để lọc field `interests` (bỏ sở thích đời thường lẫn vào).
+_TECH_TERMS = re.compile(
+    r"python|java|javascript|typescript|rust|golang|sql|mlops|llm|rag|agent|data|dữ liệu|machine learning|"
+    r"deep learning|cloud|devops|backend|frontend|kubernetes|docker|benchmark|memory|evaluation|lập trình|"
+    r"thuật toán|markdown|async|pipeline|api|nlp|computer vision|trí tuệ nhân tạo|học máy|bảo mật|security",
+    re.IGNORECASE,
+)
+_TECH_ACRONYMS = re.compile(r"(?<!\w)(AI|ML|Go|C\+\+|C#)(?!\w)")
+_INTEREST_ITEM_SPLIT = re.compile(r",\s*|\s+và\s+|\s+hoặc\s+|\s+cùng\s+", re.IGNORECASE)
 _DRINK = re.compile(r"đồ uống yêu thích(?:\s+của\s+(?:mình|tôi))?\s*(?:là|:)\s*([^,.;!?]+)", re.IGNORECASE)
 _FOOD = re.compile(r"món(?:\s+ăn)?\s+yêu thích(?:\s+của\s+(?:mình|tôi))?\s*(?:là|:)\s*([^,.;!?]+)", re.IGNORECASE)
 _PET = re.compile(
@@ -279,12 +299,24 @@ _STYLE_TOPIC = re.compile(r"trả lời|giải thích|style|trình bày", re.IGN
 _STYLE_KEYWORD = re.compile(r"ngắn|gọn|bullet|ví dụ|cấu trúc|trade-off|lan man|chi tiết|định lượng", re.IGNORECASE)
 _STYLE_CUE = re.compile(r"muốn|thích|hãy|ưu tiên|style|giữ", re.IGNORECASE)
 
-_LOC_CUE = re.compile(r"(?<!\w)(ở|sống|sang|chuyển)(?!\w)", re.IGNORECASE)
-_LOC_NEG_BEFORE = ("không còn", "chứ không", "không phải", "không sống", "trước đó", "lúc đầu", "từng", "cũ", "đi họp", "bay ra")
-_LOC_NEG_AFTER = ("chỉ là", "họp", "không phải nơi", "cũ")
+_LOC_CUE = re.compile(r"(?<!\w)(ở|sống|sang|chuyển|tại|đến|tới|định cư)(?!\w)", re.IGNORECASE)
+_LOC_NEG_BEFORE = (
+    "không còn", "chứ không", "không phải", "không sống", "trước đó", "lúc đầu", "từng", "cũ",
+    "đi họp", "bay ra", "hết ở", "rời", "khỏi", "trước kia", "hồi trước", "ngày xưa", "công tác",
+    "du lịch", "ghé", "thăm", "quê",
+)
+_LOC_NEG_AFTER = ("chỉ là", "họp", "không phải nơi", "cũ", "công tác", "du lịch", "vài ngày")
 
-_PROF_CUE = re.compile(r"(?<!\w)(làm|nghề|sang|là)(?!\w)", re.IGNORECASE)
-_PROF_NEG_BEFORE = ("không còn", "chứ không", "không phải", "đừng", "đùa", "cũ", "trước đây", "từng")
+# Nghề phải đứng ngay sau "mình/tôi … là|làm", sau "nghề …" hoặc "sang (làm)";
+# tránh bắt "đây là phần sinh viên học được".
+_PROF_CUE = re.compile(
+    r"(?:(?<!\w)(?:mình|tôi|em)(?!\w).*(?<!\w)(?:là|làm)|(?<!\w)nghề(?!\w).*(?<!\w)(?:là|làm)?|(?<!\w)sang(?:\s+làm)?)\s*$",
+    re.IGNORECASE,
+)
+_PROF_NEG_BEFORE = (
+    "không còn", "chứ không", "không phải", "đừng", "đùa", "cũ", "trước đây", "từng",
+    "thôi làm", "nghỉ làm", "bỏ nghề", "nghỉ việc", "trước kia", "hồi trước", "ngày xưa",
+)
 _PROF_NEG_AFTER = ("đùa", "nữa", "cũ", "chỉ là")
 
 _INVALID_VALUES = {"", "gì", "ai", "đâu", "nào"}
@@ -313,12 +345,15 @@ def _is_conditional(sentence: str) -> bool:
     return low.startswith("nếu ") or "đừng lấy" in low
 
 
+_CLAUSE_BOUNDARY = re.compile(r"[,;:]|(?<!\w)(?:nhưng|giờ|bây giờ|hiện tại)(?!\w)", re.IGNORECASE)
+
+
 def _clause_before(text: str, pos: int, floor: int) -> str:
+    """Mệnh đề ngay trước vị trí `pos`: cắt tại dấu câu hoặc liên từ chuyển ý ("nhưng", "giờ")."""
+
     start = floor
-    for sep in (",", ";", ":"):
-        idx = text.rfind(sep, floor, pos)
-        if idx + 1 > start:
-            start = idx + 1
+    for match in _CLAUSE_BOUNDARY.finditer(text, floor, pos):
+        start = match.end()
     return text[start:pos].lower()
 
 
@@ -424,10 +459,19 @@ def _extract_sentence_candidates(sentence: str) -> dict[str, list[tuple[str, flo
         # Rào đón xét theo mệnh đề: "Mình ở Huế, có lẽ sẽ chuyển sang Hà Nội" → Huế chắc, Hà Nội không.
         locations = find_known_locations(sentence)
         spans = [(name, pos, pos + len(name)) for name, pos in locations]
+        spans = sorted(
+            spans
+            + [s for s in _fallback_location_spans(sentence) if all(s[2] <= k[1] or s[1] >= k[2] for k in spans)],
+            key=lambda span: span[1],
+        )
         for value, hedged in _pick_candidates(sentence, spans, _LOC_CUE, _LOC_NEG_BEFORE, _LOC_NEG_AFTER):
             add("location", value, hedged)
 
-        spans = [(m.group(1), m.start(1), m.end(1)) for m in _PROFESSION.finditer(sentence)]
+        spans = sorted(
+            [(m.group(1), m.start(1), m.end(1)) for m in _PROFESSION.finditer(sentence)]
+            + [(m.group(1), m.start(1), m.end(1)) for m in _PROFESSION_VI.finditer(sentence)],
+            key=lambda span: span[1],
+        )
         for value, hedged in _pick_candidates(sentence, spans, _PROF_CUE, _PROF_NEG_BEFORE, _PROF_NEG_AFTER):
             add("profession", normalize_text(value), hedged)
 
@@ -448,9 +492,41 @@ def _extract_sentence_candidates(sentence: str) -> dict[str, list[tuple[str, flo
     if match and "không" not in match.group(1).lower():
         raw = _INTEREST_CUT.split(match.group(2), maxsplit=1)[0]
         value = _clean_value(raw, 80)
-        if value and "trả lời" not in value.lower() and value.lower().split()[0] not in {"và", "hơn", "là", "nhất"}:
-            add("interests", value, sentence_hedged)
+        if value and "trả lời" not in value.lower():
+            add("interests", _technical_items(value), sentence_hedged)
     return found
+
+
+_NOT_PLACES = {"mình", "tôi", "em", "bạn", "anh", "chị", "nhà", "công", "đây", "đó"}
+
+
+def _fallback_location_spans(sentence: str) -> list[tuple[str, int, int]]:
+    """Cụm viết hoa sau 'ở/tại/đến/tới' khi câu không có địa danh trong danh sách sẵn."""
+
+    spans = []
+    for match in _LOC_FALLBACK.finditer(sentence):
+        tokens = []
+        for token in match.group(1).split():
+            token = token.strip(".,;:!?")
+            if not token or not token[0].isupper() or token.casefold() in _NOT_PLACES:
+                break
+            tokens.append(token)
+        if not tokens:
+            continue
+        place = " ".join(tokens)
+        if _TECH_TERMS.search(place) or _TECH_ACRONYMS.search(place):
+            continue
+        start = match.start(1)
+        spans.append((place, start, start + len(place)))
+    return spans
+
+
+def _technical_items(value: str) -> str | None:
+    """Chỉ giữ mục kỹ thuật: 'Python, AI ứng dụng và cà phê sữa đá' → 'Python, AI ứng dụng'."""
+
+    items = [x.strip(" ,.;") for x in _INTEREST_ITEM_SPLIT.split(value) if x.strip(" ,.;")]
+    technical = [x for x in items if _TECH_TERMS.search(x) or _TECH_ACRONYMS.search(x)]
+    return ", ".join(technical) if technical else None
 
 
 def _extract_sentence(sentence: str, min_confidence: float = 0.0) -> dict[str, str]:

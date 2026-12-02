@@ -124,6 +124,27 @@ def test_cross_session_recall(tmp_path: Path) -> None:
     assert extract_profile_updates("Mình đang ở Đà Lạt à?") == {}
 
 
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("Cứ gọi mình là Bảo Ngọc nhé.", {"name": "Bảo Ngọc"}),
+        ("Mình đã dọn khỏi Huế, giờ mình sống tại Quảng Ngãi.", {"location": "Quảng Ngãi"}),
+        ("Mình hết ở Hà Nội rồi, giờ chuyển đến Đà Lạt.", {"location": "Đà Lạt"}),
+        ("Quê mình ở Nghệ An nhưng mình sống ở Hải Phòng.", {"location": "Hải Phòng"}),
+        ("Mình đi công tác ở Singapore vài ngày.", {}),
+        ("Mình thôi làm kế toán, giờ mình là giáo viên.", {"profession": "giáo viên"}),
+        ("Hồi trước mình làm bác sĩ, giờ chuyển sang làm data scientist.", {"profession": "data scientist"}),
+        ("Mình nghĩ đây là phần sinh viên học được nhiều nhất.", {}),
+        ("Mình thích chạy bộ và nghe nhạc.", {}),
+        ("Mình thích Python, AI ứng dụng và cà phê sữa đá.", {"interests": "Python, AI ứng dụng"}),
+    ],
+)
+def test_extraction_other_phrasings(message: str, expected: dict[str, str]) -> None:
+    """Cách nói ngoài dataset: correction, nhiễu, nghề tiếng Việt, địa danh ngoài danh sách."""
+
+    assert extract_profile_updates(message) == expected
+
+
 def test_compact_reduces_prompt_load_on_long_thread(tmp_path: Path) -> None:
     config = make_config(tmp_path)
     baseline = BaselineAgent(config, force_offline=True)
