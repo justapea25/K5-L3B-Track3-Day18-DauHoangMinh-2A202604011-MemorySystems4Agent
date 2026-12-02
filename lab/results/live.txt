@@ -1,0 +1,111 @@
+# Day18 Track3 — Bonus B3: offline so với live
+
+Provider: openai · model: gpt-4o-mini · temperature: 0.0
+API key: đọc từ môi trường, không ghi vào log.
+
+## Standard
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (offline) | 2255 | 12806 | 0.000 | 1.00 | 0 | 0 |
+| Baseline (live) | 7680 | 35564 | 0.071 | 1.98 | 0 | 0 |
+| Advanced (offline) | 2965 | 31234 | 1.000 | 5.00 | 778 | 0 |
+| Advanced (live) | 6876 | 52461 | 1.000 | 5.00 | 778 | 9 |
+
+Token provider báo về (chỉ lượt live):
+
+| Agent | Lời gọi API | Input tokens (API) | Output tokens (API) | Chi phí ước tính | Thời gian |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 115 | 44845 | 6726 | ≈ $0.0108 | 185.4s |
+| Advanced | 115 | 65915 | 5992 | ≈ $0.0135 | 166.7s |
+
+Câu trả lời recall ở chế độ live:
+
+- **Baseline** — Mình tên gì và đồ uống yêu thích là gì?
+  → Xin lỗi, mình không biết tên của bạn và đồ uống yêu thích của bạn. Bạn có thể chia sẻ với mình không?
+- **Baseline** — Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình.
+  → Xin lỗi, nhưng tôi không có thông tin về sở thích của bạn. Bạn có thể chia sẻ lại để tôi nhớ không?
+- **Baseline** — Tên mình là gì và mình thích kiểu trả lời như thế nào?
+  → Xin lỗi, mình không biết tên của bạn và sở thích trả lời của bạn. Bạn có thể cho mình biết thêm thông tin để mình hỗ trợ tốt hơn không?
+- **Baseline** — Hiện tại mình đang ở đâu?
+  → Xin lỗi, nhưng mình không thể xác định vị trí của bạn. Bạn có thể cho mình biết thêm thông tin để mình hỗ trợ tốt hơn không?
+- **Baseline** — Món ăn yêu thích của mình là gì và mình nuôi con gì?
+  → Xin lỗi, nhưng mình không có thông tin về món ăn yêu thích của bạn hay con vật bạn nuôi. Bạn có thể chia sẻ thêm để mình biết nhé!
+- **Baseline** — Bạn biết DũngCT là ai không? Hãy nhắc ngắn gọn tên và mối quan tâm chính của mình.
+  → DũngCT là một YouTuber nổi tiếng tại Việt Nam, chuyên về nội dung game và công nghệ. Mối quan tâm chính của anh là chia sẻ kinh nghiệm chơi game và đánh giá sản phẩm công nghệ.
+- **Baseline** — Hiện tại mình làm nghề gì và mình còn ở Huế không?
+  → Xin lỗi, mình không có thông tin về nghề nghiệp hoặc vị trí hiện tại của bạn. Bạn có thể chia sẻ thêm để mình hỗ trợ tốt hơn!
+- **Baseline** — Nếu phải chọn giữa nghề cũ và nghề mới, nghề hiện tại của mình là gì?
+  → Bạn có thể chia sẻ về nghề hiện tại của mình để tôi có thể giúp bạn tốt hơn không?
+- **Baseline** — Mình thích style trả lời như thế nào và hiện đang ở đâu?
+  → Mình không có thông tin cụ thể về sở thích của bạn. Bạn có thể chia sẻ thêm để mình hỗ trợ tốt hơn!
+- **Baseline** — Đồ uống và món ăn yêu thích của mình là gì?
+  → Mình không có thông tin cụ thể về sở thích của bạn. Bạn có thể chia sẻ để mình biết nhé!
+- **Baseline** — Hiện tại mình đang ở đâu và mình nuôi con gì?
+  → Xin lỗi, nhưng mình không có thông tin về vị trí của bạn hoặc những gì bạn nuôi. Bạn có thể chia sẻ thêm để mình giúp đỡ tốt hơn!
+- **Baseline** — Tóm tắt ngắn về mình: tên, nghề nghiệp hiện tại và hai mối quan tâm kỹ thuật chính.
+  → Xin vui lòng cung cấp thông tin về tên, nghề nghiệp và hai mối quan tâm kỹ thuật của bạn để tôi có thể tóm tắt chính xác.
+- **Baseline** — Nhắc lại giúp mình: tên, nơi ở hiện tại, nghề nghiệp hiện tại, đồ uống yêu thích và style trả lời mình thích.
+  → Xin lỗi, nhưng mình không có thông tin về bạn. Bạn có thể cung cấp cho mình những chi tiết đó để mình có thể giúp bạn tốt hơn không?
+- **Baseline** — Nhắc lại giúp mình: tên, món ăn yêu thích và mình nuôi con gì.
+  → Xin lỗi, mình không có thông tin về tên, món ăn yêu thích và con vật bạn nuôi. Bạn có thể cung cấp thêm thông tin để mình giúp bạn tốt hơn không?
+- **Advanced** — Mình tên gì và đồ uống yêu thích là gì?
+  → Bạn tên là DũngCT và đồ uống yêu thích là cà phê sữa đá.
+- **Advanced** — Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình.
+  → - Style trả lời: Ngắn gọn, rõ ý, có ví dụ thực tế, và dễ đọc. - Đồ uống yêu thích: Cà phê sữa đá.
+- **Advanced** — Tên mình là gì và mình thích kiểu trả lời như thế nào?
+  → Tên bạn là DũngCT và bạn thích kiểu trả lời ngắn gọn, rõ ý, có ví dụ thực tế.
+- **Advanced** — Hiện tại mình đang ở đâu?
+  → Bạn đang ở Huế.
+- **Advanced** — Món ăn yêu thích của mình là gì và mình nuôi con gì?
+  → Món ăn yêu thích của bạn là mì Quảng và bạn nuôi một chú corgi tên Bơ.
+- **Advanced** — Bạn biết DũngCT là ai không? Hãy nhắc ngắn gọn tên và mối quan tâm chính của mình.
+  → DũngCT là một backend engineer, mối quan tâm chính của bạn là Python và AI ứng dụng.
+- **Advanced** — Hiện tại mình làm nghề gì và mình còn ở Huế không?
+  → Bạn hiện đang làm MLOps engineer và vẫn ở Huế.
+- **Advanced** — Nếu phải chọn giữa nghề cũ và nghề mới, nghề hiện tại của mình là gì?
+  → Nghề hiện tại của bạn là MLOps engineer.
+- **Advanced** — Mình thích style trả lời như thế nào và hiện đang ở đâu?
+  → - **Style trả lời mong muốn**: ngắn gọn, có cấu trúc, ví dụ thực tế. - **Nơi ở hiện tại**: Huế.
+- **Advanced** — Đồ uống và món ăn yêu thích của mình là gì?
+  → - Đồ uống yêu thích: cà phê sữa đá - Món ăn yêu thích: mì Quảng
+- **Advanced** — Hiện tại mình đang ở đâu và mình nuôi con gì?
+  → Bạn đang ở Huế và nuôi một chú corgi tên Bơ.
+- **Advanced** — Tóm tắt ngắn về mình: tên, nghề nghiệp hiện tại và hai mối quan tâm kỹ thuật chính.
+  → - Tên: DũngCT - Nghề nghiệp: MLOps engineer - Mối quan tâm kỹ thuật: Python, AI agent
+- **Advanced** — Nhắc lại giúp mình: tên, nơi ở hiện tại, nghề nghiệp hiện tại, đồ uống yêu thích và style trả lời mình thích.
+  → - Tên: DũngCT - Nơi ở hiện tại: Huế - Nghề nghiệp hiện tại: MLOps engineer - Đồ uống yêu thích: cà phê sữa đá - Style trả lời thích: ngắn gọn, có bullet và ví dụ thực chiến.
+- **Advanced** — Nhắc lại giúp mình: tên, món ăn yêu thích và mình nuôi con gì.
+  → - Tên: DũngCT - Món ăn yêu thích: mì Quảng - Thú cưng: corgi tên Bơ
+
+## Long-Context Stress
+
+| Agent | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) | Compactions |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (offline) | 2649 | 22675 | 0.000 | 1.00 | 0 | 0 |
+| Baseline (live) | 5810 | 46019 | 0.000 | 2.00 | 0 | 0 |
+| Advanced (offline) | 2939 | 10663 | 1.000 | 4.67 | 783 | 14 |
+| Advanced (live) | 4643 | 15740 | 1.000 | 5.00 | 783 | 28 |
+
+Token provider báo về (chỉ lượt live):
+
+| Agent | Lời gọi API | Input tokens (API) | Output tokens (API) | Chi phí ước tính | Thời gian |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 19 | 51919 | 3879 | ≈ $0.0101 | 65.7s |
+| Advanced | 19 | 18687 | 2673 | ≈ $0.0044 | 48.4s |
+
+Câu trả lời recall ở chế độ live:
+
+- **Baseline** — Sang thread mới rồi, nhắc lại giúp mình tên, nghề nghiệp hiện tại, nơi ở hiện tại và style trả lời mình thích.
+  → Xin lỗi, nhưng mình không có thông tin về bạn từ các cuộc trò chuyện trước. Bạn có thể cung cấp lại tên, nghề nghiệp, nơi ở và phong cách trả lời mà bạn thích không?
+- **Baseline** — Nếu ai đó nhắc Huế, Hà Nội hay product manager, đâu mới là nghề nghiệp và nơi ở hiện tại của mình?
+  → Nếu ai đó nhắc đến Huế, Hà Nội hay product manager, có thể bạn đang sống ở Hà Nội và làm nghề product manager.
+- **Baseline** — Nhắc lại giúp mình tên và style trả lời mình thích trong stress test này.
+  → Bạn thích trả lời ngắn gọn và dựa trên ngữ cảnh.
+- **Advanced** — Sang thread mới rồi, nhắc lại giúp mình tên, nghề nghiệp hiện tại, nơi ở hiện tại và style trả lời mình thích.
+  → - Tên: DũngCT Stress - Nghề nghiệp hiện tại: MLOps engineer - Nơi ở hiện tại: Đà Nẵng - Style trả lời: Ngắn gọn theo 3 bullet, có ví dụ thực chiến và nhấn trade-off giữa recall và token cost.
+- **Advanced** — Nếu ai đó nhắc Huế, Hà Nội hay product manager, đâu mới là nghề nghiệp và nơi ở hiện tại của mình?
+  → - Nghề nghiệp của bạn là MLOps engineer. - Nơi ở hiện tại của bạn là Đà Nẵng. - Huế và Hà Nội không liên quan đến thông tin nghề nghiệp và nơi ở của bạn.
+- **Advanced** — Nhắc lại giúp mình tên và style trả lời mình thích trong stress test này.
+  → - Tên: DũngCT Stress - Style trả lời: 3 bullet ngắn, có ví dụ thực chiến, nhấn trade-off giữa recall và token cost.
+

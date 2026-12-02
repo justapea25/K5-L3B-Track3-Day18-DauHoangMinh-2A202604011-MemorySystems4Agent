@@ -1,0 +1,40 @@
+# Day18 Track3 — Bonus B1/B2 (offline, deterministic)
+
+## B1 — Confidence threshold (kịch bản ngoài dataset)
+
+| Threshold | Pha | Recall | Fact sai trong câu trả lời | Câu trả lời |
+|---:|---|---:|---:|---|
+| 0.00 | sau 4 câu rào đón | 0.0 | 2/3 | Theo những gì mình nhớ về bạn: Nơi ở hiện tại: Đà Lạt; Nghề nghiệp hiện tại: product manager. |
+| 0.00 | sau correction chắc chắn | 0.5 | 1/3 | Theo những gì mình nhớ về bạn: Nơi ở hiện tại: Huế; Nghề nghiệp hiện tại: product manager. |
+| 0.70 | sau 4 câu rào đón | 1.0 | 0/3 | Theo những gì mình nhớ về bạn: Nơi ở hiện tại: Hà Nội; Nghề nghiệp hiện tại: data engineer. |
+| 0.70 | sau correction chắc chắn | 1.0 | 0/3 | Theo những gì mình nhớ về bạn: Nơi ở hiện tại: Huế; Nghề nghiệp hiện tại: data engineer. |
+
+Ứng viên fact và confidence (ngưỡng mặc định = 0.70):
+
+- [ghi] name=Phương Linh (conf 0.95)
+- [ghi] location=Hà Nội (conf 0.90)
+- [ghi] profession=data engineer (conf 0.90)
+- [bỏ] location=Singapore (conf 0.45)
+- [bỏ] profession=product manager (conf 0.45)
+- [ghi] location=Hà Nội (conf 0.90)
+- [bỏ] location=Đà Lạt (conf 0.45)
+- [ghi] location=Huế (conf 0.90)
+
+Ảnh hưởng lên dataset chuẩn (threshold 0.00 so với mặc định):
+
+- Standard, threshold 0.00: recall 1.000, memory growth 778 bytes
+- Standard, threshold 0.70: recall 1.000, memory growth 778 bytes
+- Stress, threshold 0.00: recall 1.000, memory growth 783 bytes
+- Stress, threshold 0.70: recall 1.000, memory growth 783 bytes
+
+## B2 — Memory decay (đồng hồ giả lập, half-life 30 ngày, ngưỡng score 0.25)
+
+score = hits × 0.5^(tuổi_ngày / half_life); field `name` được bảo vệ.
+
+| Decay | Ngày hỏi | Recall | Fact còn nhớ | Fact bị quên | Profile + meta (bytes) | Câu trả lời |
+|---|---:|---:|---:|---|---:|---|
+| tắt | 45 | 1.0 | 4/4 | — | 200 | Theo những gì mình nhớ về bạn: Tên: Gia Huy; Nơi ở hiện tại: Nha Trang; Đồ uống yêu thích: trà đào; Thú cưng: mèo tên Mướp. |
+| tắt | 90 | 1.0 | 4/4 | — | 200 | Theo những gì mình nhớ về bạn: Tên: Gia Huy; Nơi ở hiện tại: Nha Trang; Đồ uống yêu thích: trà đào; Thú cưng: mèo tên Mướp. |
+| bật | 45 | 1.0 | 4/4 | — | 383 | Theo những gì mình nhớ về bạn: Tên: Gia Huy; Nơi ở hiện tại: Nha Trang; Đồ uống yêu thích: trà đào; Thú cưng: mèo tên Mướp. |
+| bật | 90 | 0.5 | 2/4 | pet, favorite_drink | 198 | Theo những gì mình nhớ về bạn: Tên: Gia Huy; Nơi ở hiện tại: Nha Trang. Chưa có thông tin về đồ uống yêu thích, thú cưng. |
+
