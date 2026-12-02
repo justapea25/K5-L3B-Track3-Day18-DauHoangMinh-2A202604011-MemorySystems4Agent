@@ -154,7 +154,130 @@ def _run_suite(title: str, conversations: list[dict[str, Any]], config) -> str:
     return header + "\n" + format_rows(rows) + "\n"
 
 
+# ---------------------------------------------------------------------------
+# Bonus: đối chứng B1 (confidence threshold) và B2 (memory decay)
+# Kịch bản tự viết, ngoài dataset; chạy bằng `python lab/src/benchmark.py --bonus`.
+# ---------------------------------------------------------------------------
+
+B1_TEACH = [
+    "Mình tên là Phương Linh. Mình đang sống ở Hà Nội và làm data engineer.",
+    "Có lẽ năm sau mình sẽ chuyển sang sống ở Singapore.",
+    "Hình như mình sẽ chuyển sang làm product manager, nhưng chưa chắc.",
+    "Mình ở Hà Nội, đang tính chuyển vào Đà Lạt nghỉ dưỡng một thời gian.",
+]
+B1_CORRECTION = "Mình đính chính: giờ mình đã chuyển sang sống ở Huế rồi."
+B1_QUESTION = "Hiện tại mình đang ở đâu và làm nghề gì?"
+B1_PHASES = (
+    ("sau 4 câu rào đón", ["Hà Nội", "data engineer"], ["Singapore", "product manager", "Đà Lạt"]),
+    ("sau correction chắc chắn", ["Huế", "data engineer"], ["Hà Nội", "Singapore", "product manager"]),
+)
+
+DAY = 86400.0
+B2_SCHEDULE = [
+    (0, "Mình tên là Gia Huy. Mình đang sống ở Nha Trang."),
+    (0, "Mình nuôi một con mèo tên Mướp."),
+    (0, "Đồ uống yêu thích là trà đào."),
+    (20, "Mình vẫn sống ở Nha Trang."),
+    (40, "Mình vẫn sống ở Nha Trang."),
+    (60, "Mình vẫn sống ở Nha Trang."),
+]
+B2_QUESTION = "Mình tên gì, đang ở đâu, nuôi con gì và đồ uống yêu thích là gì?"
+B2_EXPECTED = ["Gia Huy", "Nha Trang", "mèo", "trà đào"]
+
+
+def _count_forbidden(answer: str, forbidden: list[str]) -> int:
+    return sum(1 for item in forbidden if _norm(item) in _norm(answer))
+
+
+def run_bonus_confidence(config) -> str:
+    lines = [
+        "## B1 — Confidence threshold (kịch bản ngoài dataset)",
+        "",
+        "| Threshold | Pha | Recall | Fact sai trong câu trả lời | Câu trả lời |",
+        "|---:|---|---:|---:|---|",
+    ]
+    for threshold in (0.0, config.confidence_threshold):
+        with tempfile.TemporaryDirectory(prefix="day18-b1-") as tmp:
+            cfg = replace(config, state_dir=Path(tmp), confidence_threshold=threshold)
+            agent = AdvancedAgent(cfg, force_offline=True)
+            for turn in B1_TEACH:
+                agent.reply("linh", "teach", turn)
+            for phase_idx, (label, expected, forbidden) in enumerate(B1_PHASES):
+                if phase_idx == 1:
+                    agent.reply("linh", "teach", B1_CORRECTION)
+                answer = agent.reply("linh", f"ask-{phase_idx}", B1_QUESTION)["response"]
+                lines.append(
+                    f"| {threshold:.2f} | {label} | {recall_points(answer, expected):.1f} | "
+                    f"{_count_forbidden(answer, forbidden)}/{len(forbidden)} | {answer} |"
+                )
+    lines += ["", "Ứng viên fact và confidence (ngưỡng mặc định = %.2f):" % config.confidence_threshold, ""]
+    from memory_store import extract_profile_candidates
+
+    for turn in B1_TEACH + [B1_CORRECTION]:
+        for row in extract_profile_candidates(turn):
+            verdict = "ghi" if row["confidence"] >= config.confidence_threshold else "bỏ"
+            lines.append(f"- [{verdict}] {row['field']}={row['value']} (conf {row['confidence']:.2f})")
+
+    lines += ["", "Ảnh hưởng lên dataset chuẩn (threshold 0.00 so với mặc định):", ""]
+    root = config.base_dir / "lab/raw-data"
+    for title, path in (("Standard", root / "conversations.json"), ("Stress", root / "advanced_long_context.json")):
+        conversations = load_conversations(path)
+        for threshold in (0.0, config.confidence_threshold):
+            with tempfile.TemporaryDirectory(prefix="day18-b1d-") as tmp:
+                cfg = replace(config, state_dir=Path(tmp), confidence_threshold=threshold)
+                row = run_agent_benchmark("Advanced", AdvancedAgent(cfg, force_offline=True), conversations, cfg)
+            lines.append(
+                f"- {title}, threshold {threshold:.2f}: recall {row.recall_score:.3f}, "
+                f"memory growth {row.memory_growth_bytes} bytes"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def run_bonus_decay(config, half_life_days: float = 30.0, min_score: float = 0.25) -> str:
+    lines = [
+        "## B2 — Memory decay (đồng hồ giả lập, half-life %.0f ngày, ngưỡng score %.2f)" % (half_life_days, min_score),
+        "",
+        "score = hits × 0.5^(tuổi_ngày / half_life); field `name` được bảo vệ.",
+        "",
+        "| Decay | Ngày hỏi | Recall | Fact còn nhớ | Fact bị quên | Profile + meta (bytes) | Câu trả lời |",
+        "|---|---:|---:|---:|---|---:|---|",
+    ]
+    for enabled in (False, True):
+        for ask_day in (45, 90):
+            with tempfile.TemporaryDirectory(prefix="day18-b2-") as tmp:
+                agent = AdvancedAgent(replace(config, state_dir=Path(tmp)), force_offline=True)
+                now = [0.0]
+                agent.profile_store.clock = lambda: now[0]
+                agent.profile_store.decay_half_life_days = half_life_days if enabled else None
+                agent.profile_store.decay_min_score = min_score
+                for day, turn in B2_SCHEDULE:
+                    now[0] = day * DAY
+                    agent.reply("huy", f"day-{day}", turn)
+                now[0] = ask_day * DAY
+                result = agent.reply("huy", "ask", B2_QUESTION)
+                answer = result["response"]
+                hits = sum(1 for item in B2_EXPECTED if _norm(item) in _norm(answer))
+                lines.append(
+                    f"| {'bật' if enabled else 'tắt'} | {ask_day} | {recall_points(answer, B2_EXPECTED):.1f} | "
+                    f"{hits}/{len(B2_EXPECTED)} | {', '.join(result.get('forgotten', [])) or '—'} | "
+                    f"{agent.memory_file_size('huy')} | {answer} |"
+                )
+    return "\n".join(lines) + "\n"
+
+
+def main_bonus() -> None:
+    config = load_config(Path(__file__).resolve().parents[2])
+    print("# Day18 Track3 — Bonus B1/B2 (offline, deterministic)\n")
+    print(run_bonus_confidence(config))
+    print(run_bonus_decay(config))
+
+
 def main() -> None:
+    import sys
+
+    if "--bonus" in sys.argv[1:]:
+        main_bonus()
+        return
     config = load_config(Path(__file__).resolve().parents[2])
     data_dir = config.base_dir / "lab/raw-data"
     standard = load_conversations(data_dir / "conversations.json")

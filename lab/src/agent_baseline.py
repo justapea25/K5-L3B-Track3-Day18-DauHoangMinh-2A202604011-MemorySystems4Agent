@@ -82,7 +82,9 @@ class BaselineAgent:
             facts: dict[str, str] = {}
             for past in session.messages[:-1]:
                 if past["role"] == "user":
-                    facts = merge_facts(facts, extract_profile_updates(past["content"]))
+                    facts = merge_facts(
+                        facts, extract_profile_updates(past["content"], self.config.confidence_threshold)
+                    )
             response = format_fact_answer(facts, requested_fields(message), "trong cuộc trò chuyện này")
         else:
             response = "Đã ghi nhận."

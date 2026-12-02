@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import math
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from vi_text import find_known_locations, normalize_text, split_sentences
 
@@ -60,9 +63,18 @@ class UserProfileStore:
 
     Hồ sơ là markdown, mỗi fact một dòng `- <field> (<nhãn>): <giá trị>` để người đọc mở
     được và code parse lại được. Correction dùng `edit_text` thay đúng dòng cũ.
+
+    Bonus B2 — memory decay (tắt mặc định, `decay_half_life_days=None`):
+    mỗi fact có metadata `last_seen` + `hits` trong `User.meta.json`;
+    score = hits × 0.5^(tuổi / half_life). Fact có score < `decay_min_score` bị xoá khỏi
+    User.md, trừ các field trong `protected_fields`. `clock` có thể thay để test xác định.
     """
 
     root_dir: Path
+    decay_half_life_days: float | None = None
+    decay_min_score: float = 0.25
+    protected_fields: frozenset[str] = frozenset({"name"})
+    clock: Callable[[], float] = time.time
 
     def path_for(self, user_id: str) -> Path:
         user_id = unicodedata.normalize("NFC", user_id or "")
@@ -127,7 +139,85 @@ class UserProfileStore:
                     text += "\n"
                 self.write_text(user_id, text + new_line + "\n")
             changed.append(key)
+        # Nhắc lại fact (kể cả không đổi giá trị) làm mới metadata decay.
+        self._touch(user_id, [k for k in updates if merged.get(k)])
         return changed
+
+    # --- bonus B2: memory decay ---------------------------------------------
+
+    @property
+    def decay_enabled(self) -> bool:
+        return bool(self.decay_half_life_days and self.decay_half_life_days > 0)
+
+    def meta_path(self, user_id: str) -> Path:
+        return self.path_for(user_id).with_name("User.meta.json")
+
+    def read_meta(self, user_id: str) -> dict[str, dict[str, float]]:
+        path = self.meta_path(user_id)
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_meta(self, user_id: str, meta: dict[str, dict[str, float]]) -> None:
+        path = self.meta_path(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(meta, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+
+    def _touch(self, user_id: str, keys: list[str]) -> None:
+        if not self.decay_enabled or not keys:
+            return
+        meta = self.read_meta(user_id)
+        now = float(self.clock())
+        for key in keys:
+            entry = meta.get(key, {})
+            meta[key] = {"last_seen": now, "hits": float(entry.get("hits", 0)) + 1}
+        self._write_meta(user_id, meta)
+
+    def decay_score(self, entry: dict[str, float], now: float) -> float:
+        age_days = max(0.0, now - float(entry.get("last_seen", now))) / 86400
+        return float(entry.get("hits", 1)) * 0.5 ** (age_days / float(self.decay_half_life_days))
+
+    def remove_fact(self, user_id: str, key: str) -> bool:
+        value = self.facts(user_id).get(key)
+        if value is None:
+            return False
+        return self.edit_text(user_id, _fact_line(key, value) + "\n", "") or self.edit_text(
+            user_id, _fact_line(key, value), ""
+        )
+
+    def apply_decay(self, user_id: str) -> list[str]:
+        """Xoá fact đã 'nguội'. Trả về danh sách field bị quên."""
+
+        if not self.decay_enabled:
+            return []
+        facts = self.facts(user_id)
+        if not facts:
+            return []
+        meta = self.read_meta(user_id)
+        now = float(self.clock())
+        forgotten: list[str] = []
+        for key in facts:
+            if key not in meta:
+                # Fact có trước khi bật decay: bắt đầu đếm từ bây giờ, không xoá ngay.
+                meta[key] = {"last_seen": now, "hits": 1.0}
+                continue
+            if key in self.protected_fields:
+                continue
+            if self.decay_score(meta[key], now) < self.decay_min_score and self.remove_fact(user_id, key):
+                meta.pop(key, None)
+                forgotten.append(key)
+        self._write_meta(user_id, meta)
+        return forgotten
+
+    def total_size(self, user_id: str) -> int:
+        """User.md + metadata decay (nếu có): chi phí lưu trữ thật của hồ sơ."""
+
+        meta = self.meta_path(user_id)
+        return self.file_size(user_id) + (meta.stat().st_size if meta.exists() else 0)
 
 
 def _fact_line(key: str, value: str) -> str:
@@ -241,10 +331,16 @@ def _clause_after(text: str, end: int, ceiling: int) -> str:
     return text[end:stop].lower()
 
 
-def _pick_current(text: str, spans: list[tuple[str, int, int]], cue, neg_before, neg_after) -> str | None:
-    """Chọn thực thể 'hiện tại' cuối cùng trong câu: có cue khẳng định, không bị phủ định/nhiễu."""
+def _pick_candidates(
+    text: str, spans: list[tuple[str, int, int]], cue, neg_before, neg_after
+) -> list[tuple[str, bool]]:
+    """Các thực thể khẳng định trong câu, theo thứ tự xuất hiện: (giá trị, có_rào_đón).
 
-    chosen = None
+    Bỏ thực thể bị phủ định/nhiễu hoặc không có cue khẳng định. Thực thể đứng sau
+    thắng thực thể đứng trước khi chọn (xem `_select`).
+    """
+
+    candidates: list[tuple[str, bool]] = []
     for idx, (value, start, end) in enumerate(spans):
         floor = spans[idx - 1][2] if idx else 0
         ceiling = spans[idx + 1][1] if idx + 1 < len(spans) else len(text)
@@ -255,8 +351,45 @@ def _pick_current(text: str, spans: list[tuple[str, int, int]], cue, neg_before,
         if any(word in after for word in neg_after):
             continue
         if cue.search(before):
-            chosen = value
-    return chosen
+            candidates.append((value, bool(_HEDGE.search(before))))
+    return candidates
+
+
+def _pick_current(text: str, spans: list[tuple[str, int, int]], cue, neg_before, neg_after) -> str | None:
+    """Chọn thực thể 'hiện tại' cuối cùng trong câu (bỏ qua độ tin cậy)."""
+
+    candidates = _pick_candidates(text, spans, cue, neg_before, neg_after)
+    return candidates[-1][0] if candidates else None
+
+
+# ---------------------------------------------------------------------------
+# Bonus B1 — confidence
+# ---------------------------------------------------------------------------
+
+# Độ tin cậy gốc theo loại field: mẫu khẳng định rõ ("mình tên là") cao hơn
+# mẫu suy từ từ khoá (sở thích, style).
+BASE_CONFIDENCE = {
+    "name": 0.95,
+    "location": 0.9,
+    "profession": 0.9,
+    "favorite_drink": 0.9,
+    "favorite_food": 0.9,
+    "pet": 0.9,
+    "response_style": 0.8,
+    "interests": 0.75,
+}
+HEDGE_PENALTY = 0.45
+# Rào đón / dự định / phỏng đoán: chưa phải fact hiện tại.
+_HEDGE = re.compile(
+    r"có lẽ|hình như|chắc là|có thể sẽ|dự định|đang cân nhắc|đang tính|biết đâu|không chắc|"
+    r"định chuyển|sẽ chuyển|sẽ sang|sắp chuyển|nếu được|mơ ước|ước gì",
+    re.IGNORECASE,
+)
+
+
+def _confidence(key: str, hedged: bool) -> float:
+    base = BASE_CONFIDENCE.get(key, 0.7)
+    return round(max(0.0, base - (HEDGE_PENALTY if hedged else 0.0)), 2)
 
 
 def _clean_value(value: str, limit: int = 120) -> str | None:
@@ -266,10 +399,17 @@ def _clean_value(value: str, limit: int = 120) -> str | None:
     return value[:limit]
 
 
-def _extract_sentence(sentence: str) -> dict[str, str]:
-    facts: dict[str, str] = {}
+def _extract_sentence_candidates(sentence: str) -> dict[str, list[tuple[str, float]]]:
+    """Mọi ứng viên fact trong một câu kèm confidence, theo thứ tự xuất hiện."""
+
+    found: dict[str, list[tuple[str, float]]] = {}
     low = sentence.lower()
     conditional = _is_conditional(sentence)
+    sentence_hedged = bool(_HEDGE.search(sentence))
+
+    def add(key: str, value: str | None, hedged: bool) -> None:
+        if value:
+            found.setdefault(key, []).append((value, _confidence(key, hedged)))
 
     for pattern in _NAME_PATTERNS:
         match = pattern.search(sentence)
@@ -277,58 +417,82 @@ def _extract_sentence(sentence: str) -> dict[str, str]:
             raw = _NAME_STOP.split(match.group(1) + " ", maxsplit=1)[0]
             name = _clean_value(raw, 60)
             if name and name[0].isupper() and len(name.split()) <= 5:
-                facts["name"] = name
+                add("name", name, sentence_hedged)
                 break
 
     if not conditional:
+        # Rào đón xét theo mệnh đề: "Mình ở Huế, có lẽ sẽ chuyển sang Hà Nội" → Huế chắc, Hà Nội không.
         locations = find_known_locations(sentence)
         spans = [(name, pos, pos + len(name)) for name, pos in locations]
-        location = _pick_current(sentence, spans, _LOC_CUE, _LOC_NEG_BEFORE, _LOC_NEG_AFTER)
-        if location:
-            facts["location"] = location
+        for value, hedged in _pick_candidates(sentence, spans, _LOC_CUE, _LOC_NEG_BEFORE, _LOC_NEG_AFTER):
+            add("location", value, hedged)
 
         spans = [(m.group(1), m.start(1), m.end(1)) for m in _PROFESSION.finditer(sentence)]
-        profession = _pick_current(sentence, spans, _PROF_CUE, _PROF_NEG_BEFORE, _PROF_NEG_AFTER)
-        if profession:
-            facts["profession"] = normalize_text(profession)
+        for value, hedged in _pick_candidates(sentence, spans, _PROF_CUE, _PROF_NEG_BEFORE, _PROF_NEG_AFTER):
+            add("profession", normalize_text(value), hedged)
 
     for key, pattern in (("favorite_drink", _DRINK), ("favorite_food", _FOOD), ("pet", _PET)):
         match = pattern.search(sentence)
         if match:
-            value = _clean_value(match.group(1), 60)
-            if value:
-                facts[key] = value
+            add(key, _clean_value(match.group(1), 60), sentence_hedged)
 
-    if _STYLE_TOPIC.search(sentence) and _STYLE_KEYWORD.search(sentence) and _STYLE_CUE.search(sentence):
-        facts["response_style"] = _clean_value(sentence, 200) or ""
+    if (
+        "đùa" not in low
+        and _STYLE_TOPIC.search(sentence)
+        and _STYLE_KEYWORD.search(sentence)
+        and _STYLE_CUE.search(sentence)
+    ):
+        add("response_style", _clean_value(sentence, 200), sentence_hedged)
 
     match = _INTEREST.search(sentence)
     if match and "không" not in match.group(1).lower():
         raw = _INTEREST_CUT.split(match.group(2), maxsplit=1)[0]
         value = _clean_value(raw, 80)
         if value and "trả lời" not in value.lower() and value.lower().split()[0] not in {"và", "hơn", "là", "nhất"}:
-            facts["interests"] = value
-
-    if "đùa" in low:
-        # Câu đùa không được làm nguồn cho nghề/nơi ở (đã lọc theo mệnh đề ở trên).
-        facts.pop("response_style", None)
-    return {k: v for k, v in facts.items() if v}
+            add("interests", value, sentence_hedged)
+    return found
 
 
-def extract_profile_updates(message: str) -> dict[str, str]:
+def _extract_sentence(sentence: str, min_confidence: float = 0.0) -> dict[str, str]:
+    """Với mỗi field, lấy ứng viên đứng sau cùng có confidence ≥ ngưỡng."""
+
+    facts: dict[str, str] = {}
+    for key, candidates in _extract_sentence_candidates(sentence).items():
+        accepted = [value for value, conf in candidates if conf >= min_confidence]
+        if accepted:
+            facts[key] = accepted[-1]
+    return facts
+
+
+def extract_profile_candidates(message: str) -> list[dict[str, object]]:
+    """Toàn bộ ứng viên fact (kể cả confidence thấp) để quan sát/ghi log — bonus B1."""
+
+    rows: list[dict[str, object]] = []
+    for sentence in split_sentences(message):
+        if is_question(sentence):
+            continue
+        for key, candidates in _extract_sentence_candidates(sentence).items():
+            for value, conf in candidates:
+                rows.append({"field": key, "value": value, "confidence": conf, "sentence": sentence})
+    return rows
+
+
+def extract_profile_updates(message: str, min_confidence: float = 0.0) -> dict[str, str]:
     """Chuyển tin nhắn thô thành fact ổn định.
 
     1. Tách câu, bỏ câu hỏi / yêu cầu nhắc lại.
     2. Trích từng field theo mệnh đề: correction ("không còn ở X, giờ ở Y", "từ X sang Y")
        chọn giá trị khẳng định sau cùng; nhiễu ("chỉ là nơi đi họp", "chỉ là câu đùa") bị bỏ.
-    3. Câu sau trong cùng tin nhắn thắng câu trước; field đa trị được gộp bằng `merge_facts`.
+    3. Bonus B1: mỗi ứng viên có confidence; chỉ giữ ứng viên ≥ `min_confidence`
+       (rào đón như "có lẽ sẽ chuyển sang…" bị trừ điểm). Mặc định 0.0 = giữ hết.
+    4. Câu sau trong cùng tin nhắn thắng câu trước; field đa trị được gộp bằng `merge_facts`.
     """
 
     facts: dict[str, str] = {}
     for sentence in split_sentences(message):
         if is_question(sentence):
             continue
-        facts = merge_facts(facts, _extract_sentence(sentence))
+        facts = merge_facts(facts, _extract_sentence(sentence, min_confidence))
     return facts
 
 
@@ -425,6 +589,7 @@ class CompactMemoryManager:
     keep_messages: int
     state: dict[str, dict[str, object]] = field(default_factory=dict)
     max_notes: int = 6
+    min_confidence: float = 0.0
 
     def _thread(self, thread_id: str) -> dict[str, object]:
         if thread_id not in self.state:
@@ -452,7 +617,7 @@ class CompactMemoryManager:
         facts = thread["facts"]
         for message in old:
             if message["role"] == "user":
-                facts = merge_facts(facts, extract_profile_updates(message["content"]))
+                facts = merge_facts(facts, extract_profile_updates(message["content"], self.min_confidence))
         thread["facts"] = facts
         thread["notes"] = (thread["notes"] + [_note(m) for m in old])[-self.max_notes :]
         thread["summary"] = _render_summary(facts, thread["notes"])

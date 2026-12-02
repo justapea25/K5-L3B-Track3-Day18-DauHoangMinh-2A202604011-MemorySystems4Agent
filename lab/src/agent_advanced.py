@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,10 +36,19 @@ class AdvancedAgent:
     def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
         self.config = config or load_config()
         self.force_offline = force_offline
-        self.profile_store = UserProfileStore(self.config.state_dir / "profiles")
+        # Bonus B2: decay bật khi đặt MEMORY_DECAY_HALF_LIFE_DAYS (mặc định tắt).
+        half_life = os.getenv("MEMORY_DECAY_HALF_LIFE_DAYS")
+        self.profile_store = UserProfileStore(
+            self.config.state_dir / "profiles",
+            decay_half_life_days=float(half_life) if half_life else None,
+            decay_min_score=float(os.getenv("MEMORY_DECAY_MIN_SCORE", "0.25")),
+        )
+        # Bonus B1: chỉ ghi fact có confidence ≥ config.confidence_threshold (mặc định 0.7).
+        self.confidence_threshold = float(self.config.confidence_threshold)
         self.compact_memory = CompactMemoryManager(
             threshold_tokens=self.config.compact_threshold_tokens,
             keep_messages=self.config.compact_keep_messages,
+            min_confidence=self.confidence_threshold,
         )
         self.thread_tokens: dict[str, int] = {}
         self.thread_prompt_tokens: dict[str, int] = {}
@@ -62,7 +72,8 @@ class AdvancedAgent:
         return self.thread_prompt_tokens.get(thread_id, 0)
 
     def memory_file_size(self, user_id: str) -> int:
-        return self.profile_store.file_size(user_id)
+        # = file_size(User.md) khi decay tắt; cộng metadata decay khi bật.
+        return self.profile_store.total_size(user_id)
 
     def compaction_count(self, thread_id: str) -> int:
         return sum(self.compact_memory.compaction_count(k) for k in self._thread_keys.get(thread_id, []))
@@ -73,8 +84,10 @@ class AdvancedAgent:
         if key not in keys:
             keys.append(key)
 
-        # 1-2. Trích fact ổn định và ghi vào User.md (correction thay dòng cũ).
-        updates = extract_profile_updates(message)
+        # 0. Bonus B2: quên fact đã nguội (no-op khi decay tắt).
+        forgotten = self.profile_store.apply_decay(user_id)
+        # 1-2. Trích fact ổn định (đủ confidence) và ghi vào User.md (correction thay dòng cũ).
+        updates = extract_profile_updates(message, self.confidence_threshold)
         changed = self.profile_store.upsert_facts(user_id, updates)
         # 3. Append user message vào compact memory.
         self.compact_memory.append(key, "user", message)
@@ -92,6 +105,7 @@ class AdvancedAgent:
             "response": response,
             "prompt_tokens": prompt_tokens,
             "profile_updates": updates,
+            "forgotten": forgotten,
             "mode": "offline",
         }
 
