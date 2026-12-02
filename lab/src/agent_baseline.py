@@ -4,7 +4,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from config import LabConfig, load_config
-from memory_store import estimate_tokens
+from memory_store import (
+    SYSTEM_PROMPT,
+    estimate_tokens,
+    extract_profile_updates,
+    format_fact_answer,
+    is_query,
+    merge_facts,
+    requested_fields,
+)
 from model_provider import build_chat_model
 
 
@@ -16,45 +24,41 @@ class SessionState:
 
 
 class BaselineAgent:
-    """TODO CP2: implement Agent A.
+    """Agent A: chỉ có within-session memory.
 
-    Requirements:
-    - Within-session memory only
-    - No persistent `User.md`
-    - Should forget long-term facts across new threads
+    - Mỗi (user, thread) có một `SessionState` riêng trên RAM, mang toàn bộ lịch sử vào prompt.
+    - Không ghi `User.md`, không compact; thread mới bắt đầu trắng.
     """
 
     def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
         self.config = config or load_config()
         self.force_offline = force_offline
         self.sessions: dict[str, SessionState] = {}
+        # thread_id -> các session key (user, thread) để counter theo thread_id gộp đúng.
+        self._thread_keys: dict[str, list[str]] = {}
 
-        # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
-        # if not force_offline and self.config.live_mode:
-        #     self.langchain_agent = self._maybe_build_langchain_agent()
+        # Live mode là bonus, không triển khai trong bài này: luôn chạy offline.
         self.langchain_agent = None
 
+    @staticmethod
+    def _session_key(user_id: str, thread_id: str) -> str:
+        return f"{len(user_id)}:{user_id}|{thread_id}"
+
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: return the agent response and token accounting.
+        key = self._session_key(user_id, thread_id)
+        keys = self._thread_keys.setdefault(thread_id, [])
+        if key not in keys:
+            keys.append(key)
+        return self._reply_offline(key, message)
 
-        Pseudocode:
-        - If a live agent exists, call the live path.
-        - Otherwise use a deterministic offline path.
-
-        Return contract (dùng chung cho benchmark và chấm tự động):
-        - trả về `dict` có ít nhất key `"response"` (str): câu trả lời của agent
-        - có thể thêm key khác, ví dụ `"prompt_tokens"`, `"mode"`
-        """
-
-        raise NotImplementedError
+    def _sessions_for(self, thread_id: str) -> list[SessionState]:
+        return [self.sessions[k] for k in self._thread_keys.get(thread_id, []) if k in self.sessions]
 
     def token_usage(self, thread_id: str) -> int:
-        # TODO CP2: return cumulative agent token count for one thread.
-        raise NotImplementedError
+        return sum(s.token_usage for s in self._sessions_for(thread_id))
 
     def prompt_token_usage(self, thread_id: str) -> int:
-        # TODO CP2: estimate how much prompt context this baseline kept processing.
-        raise NotImplementedError
+        return sum(s.prompt_tokens_processed for s in self._sessions_for(thread_id))
 
     def compaction_count(self, thread_id: str) -> int:
         # Baseline has no compact memory.
@@ -65,23 +69,30 @@ class BaselineAgent:
         return 0
 
     def _reply_offline(self, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: implement a simple offline behavior.
+        """`thread_id` ở đây là session key nội bộ (user + thread)."""
 
-        Suggested behavior:
-        - Store the new user message in the session
-        - Generate a short deterministic reply
-        - Update token counts
-        - Never remember facts across different thread ids
-        """
+        session = self.sessions.setdefault(thread_id, SessionState())
+        session.messages.append({"role": "user", "content": message})
 
-        raise NotImplementedError
+        # Prompt = system + toàn bộ lịch sử thread (đã gồm user hiện tại đúng một lần).
+        prompt_tokens = estimate_tokens(SYSTEM_PROMPT) + sum(estimate_tokens(m["content"]) for m in session.messages)
+
+        if is_query(message):
+            # Chỉ dùng lịch sử của chính thread này: thread mới không có fact nào.
+            facts: dict[str, str] = {}
+            for past in session.messages[:-1]:
+                if past["role"] == "user":
+                    facts = merge_facts(facts, extract_profile_updates(past["content"]))
+            response = format_fact_answer(facts, requested_fields(message), "trong cuộc trò chuyện này")
+        else:
+            response = "Đã ghi nhận."
+
+        session.messages.append({"role": "assistant", "content": response})
+        session.prompt_tokens_processed += prompt_tokens
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response)
+        return {"response": response, "prompt_tokens": prompt_tokens, "mode": "offline"}
 
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
+        """TUỲ CHỌN (bonus live mode) — không triển khai trong bài nộp này."""
 
-        Optionally wire `create_agent` + `InMemorySaver` here.
-
-        Use `build_chat_model(self.config.model)` so the baseline can run with any supported provider.
-        """
-
-        raise NotImplementedError
+        raise NotImplementedError("Live mode (bonus B3) chưa được triển khai.")
